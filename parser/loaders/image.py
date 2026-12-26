@@ -1,4 +1,4 @@
-﻿"""图片 Loader：png/jpg/webp/bmp → OCR → Document。"""
+﻿"""图片 Loader：png/jpg/jpeg → OCR → Document。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from parser.base import BaseLoader, Document
 
 logger = logging.getLogger(__name__)
 
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
 
 class ImageLoader(BaseLoader):
@@ -48,7 +48,7 @@ class ImageLoader(BaseLoader):
                 metadata={
                     "source": str(path),
                     "doc_type": "image",
-                    "content_class": "image",  # §23.9.4：IMAGE 类 → pre_chunked，长图不再被切碎
+                    "content_class": "image",  # IMAGE 类 → pre_chunked，长图不再被切碎
                     "ocr": True,
                     "image_type": suffix.lstrip("."),
                     "image_ref": str(path),  # 供 VLM / 溯源引用原图

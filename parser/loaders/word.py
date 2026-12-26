@@ -1,68 +1,115 @@
-﻿"""Word Loader：整篇拼成一个 Document，交由 Splitter 做窗口切分。"""
+﻿"""Word Loader：``.docx`` / ``.doc`` → 整篇一个 Document。"""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
-
-from docx import Document as DocxDocument
-from docx.enum.style import WD_STYLE_TYPE
-from docx.oxml.ns import qn
-from docx.table import Table
-from docx.text.paragraph import Paragraph
 
 from parser.base import BaseLoader, Document
 
+logger = logging.getLogger(__name__)
+
 
 class WordLoader(BaseLoader):
-    """按文档顺序抽取段落与表格行，用空行拼成整篇再入库。
-
-    不再「一段一个 Document」：短段会各自透传成碎块。表格行仍保留为文本行。
-    """
+    """Word 统一入口：docx 走结构抽取；doc 走可读文本抽取。"""
 
     def load(self, source: str) -> list[Document]:
         path = Path(source)
         if not path.is_file():
             raise FileNotFoundError(f"word file not found: {source}")
 
-        docx = DocxDocument(str(path))
-        parts: list[str] = []
-
-        for block in _iter_block_items(docx):
-            if isinstance(block, Paragraph):
-                text = (block.text or "").strip()
-                if not text:
-                    continue
-                lvl = _heading_level(block)
-                if lvl is not None:
-                    # 标题层级提升（anydoc 借鉴项③）：用 #/## 标记 H1-H6 层级，
-                    # 既让递归切分器把短标题与其正文合并进同一块，又使检索结果
-                    # 可见层级结构（此前标题被拍平、与正文无差别）。
-                    parts.append(f"{'#' * max(1, min(lvl, 6))} {text}")
-                else:
-                    parts.append(text)
-            elif isinstance(block, Table):
-                # ⑤ 表格结构保留：输出标准 markdown 表格（表头 + 分隔行 + 数据行），
-                # 而非旧的「列名:值 | 列名:值」拍平散行。
-                # 拍平后表格在切分层不可识别，会被 512 字符窗口从中间截断；
-                # 标准 markdown 表可被 block_extractor 认成原子块整块入库，
-                # 超长时按行分片且每片重复表头，与 PDF 表格抽取口径一致。
-                md = _table_to_markdown(block)
-                if md:
-                    parts.append(md)
-
-        body = "\n\n".join(parts).strip()
-        if not body:
-            return []
-        return [
-            Document(
-                content=body,
-                metadata={"source": str(path), "doc_type": "word"},
-            )
-        ]
+        # 旧版 OLE 可能被误标成 .docx，按魔数优先走 legacy 路径
+        if path.suffix.lower() == ".doc" or _is_ole(path):
+            return _load_doc(path)
+        return _load_docx(path)
 
 
-def _iter_block_items(parent: DocxDocument):
+def _is_ole(path: Path) -> bool:
+    try:
+        return path.read_bytes()[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    except OSError:
+        return False
+
+
+def _load_docx(path: Path) -> list[Document]:
+    """按文档顺序抽取段落与表格，用空行拼成整篇。"""
+    from docx import Document as DocxDocument
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    docx = DocxDocument(str(path))
+    parts: list[str] = []
+
+    for block in _iter_block_items(docx):
+        if isinstance(block, Paragraph):
+            text = (block.text or "").strip()
+            if not text:
+                continue
+            lvl = _heading_level(block)
+            if lvl is not None:
+                # 标题层级提升：用 #/## 标记 H1-H6
+                parts.append(f"{'#' * max(1, min(lvl, 6))} {text}")
+            else:
+                parts.append(text)
+        elif isinstance(block, Table):
+            # 表格 → markdown，便于切分层整块保留
+            md = _table_to_markdown(block)
+            if md:
+                parts.append(md)
+
+    body = "\n\n".join(parts).strip()
+    if not body:
+        return []
+    return [
+        Document(
+            content=body,
+            metadata={
+                "source": str(path),
+                "doc_type": "word",
+                "word_format": "docx",
+            },
+        )
+    ]
+
+
+def _load_doc(path: Path) -> list[Document]:
+    """旧版 .doc（OLE）：纯 Python 抽可读文本（无版面/表格结构）。"""
+    try:
+        from legacy_doc import extract_text
+    except ImportError as exc:
+        raise ValueError(
+            "解析 .doc 需要安装 legacy-doc：pip install legacy-doc"
+        ) from exc
+
+    data = path.read_bytes()
+    try:
+        result = extract_text(data)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("legacy .doc parse failed path=%s", path.name)
+        raise ValueError(f"解析 .doc 失败: {exc}") from exc
+
+    body = (getattr(result, "text", None) or str(result) or "").strip()
+    body = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not body:
+        return []
+    return [
+        Document(
+            content=body,
+            metadata={
+                "source": str(path),
+                "doc_type": "word",
+                "word_format": "doc",
+            },
+        )
+    ]
+
+
+def _iter_block_items(parent):
     """按文档顺序产出段落与表格（借鉴 Clear iter_block_items）。"""
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
     body = parent.element.body
     for child in body.iterchildren():
         if child.tag == qn("w:p"):
@@ -71,7 +118,9 @@ def _iter_block_items(parent: DocxDocument):
             yield Table(child, parent)
 
 
-def _heading_level(paragraph: Paragraph) -> int | None:
+def _heading_level(paragraph) -> int | None:
+    from docx.enum.style import WD_STYLE_TYPE
+
     style = paragraph.style
     if style is None:
         return None
@@ -87,13 +136,13 @@ def _heading_level(paragraph: Paragraph) -> int | None:
     return None
 
 
-def _table_header_cells(table: Table) -> list[str]:
+def _table_header_cells(table) -> list[str]:
     if not table.rows:
         return []
     return [_cell_text(c) or f"col{i}" for i, c in enumerate(table.rows[0].cells)]
 
 
-def _table_to_markdown(table: Table) -> str:
+def _table_to_markdown(table) -> str:
     """docx 表格 → markdown 管道表；空表返回空串。"""
     if not table.rows:
         return ""
@@ -108,7 +157,6 @@ def _table_to_markdown(table: Table) -> str:
     has_data = False
     for row in table.rows[1:]:
         values = [_escape_cell(_cell_text(c)) for c in row.cells]
-        # 对齐列数：合并单元格 / 缺列时补空，保证每行管道数一致
         while len(values) < len(headers):
             values.append("")
         values = values[: len(headers)]

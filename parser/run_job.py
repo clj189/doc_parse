@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
-import shutil
 from pathlib import Path
 
 from config import get_settings
 from parser.base import Document
-from parser.dispatch import resolve_loader
+from parser.dispatch import ParseCategory, loader_for, resolve_category
 from parser import jobs
 
 logger = logging.getLogger(__name__)
@@ -88,9 +87,8 @@ def execute_job(job_id: str) -> None:
     filename = str(meta.get("filename") or "")
 
     if url:
-        from parser.loaders.web import WebLoader
-
-        docs = WebLoader().load(url)
+        category = ParseCategory.WEB
+        docs = loader_for(category)().load(url)
     else:
         inp = jobs.input_dir(job_id)
         files = [p for p in inp.iterdir() if p.is_file()]
@@ -98,19 +96,15 @@ def execute_job(job_id: str) -> None:
             raise ValueError("任务没有输入文件")
         path = files[0]
         suffix = Path(filename or path.name).suffix.lower()
-        loader_cls = resolve_loader(path, suffix)
-        if path.suffix.lower() in {".pptx", ".epub", ".odt", ".ods", ".odp", ".rtf"}:
-            from parser.loaders.anydoc_loader import AnyDocLoader
-
-            if loader_cls is AnyDocLoader:
-                docs = AnyDocLoader().load(str(path))
-            else:
-                docs = loader_cls().load(str(path))
-        else:
-            docs = loader_cls().load(str(path))
+        category = resolve_category(path, suffix)
+        docs = loader_for(category)().load(str(path))
 
     if not docs:
         raise ValueError("解析结果为空")
+
+    # 统一补 parse_category（免解析 Loader 已写；其它类型在此兜底）
+    for d in docs:
+        d.metadata.setdefault("parse_category", category.value)
 
     assets = _rewrite_image_refs(docs, asset_root)
     jobs.write_result(
@@ -121,13 +115,10 @@ def execute_job(job_id: str) -> None:
         },
     )
     jobs.mark_succeeded(job_id, doc_count=len(docs), asset_count=len(assets))
-    logger.info("parse ok job=%s docs=%d assets=%d", job_id[:12], len(docs), len(assets))
-
-
-def copy_asset(job_id: str, name: str, dest: Path) -> Path:
-    src = jobs.assets_dir(job_id) / Path(name).name
-    if not src.is_file():
-        raise FileNotFoundError(name)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest)
-    return dest
+    logger.info(
+        "parse ok job=%s category=%s docs=%d assets=%d",
+        job_id[:12],
+        category.value,
+        len(docs),
+        len(assets),
+    )

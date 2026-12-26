@@ -13,7 +13,7 @@ from pathlib import Path
 
 from config import ROOT_DIR, Settings, get_settings
 
-from parser.cad_lexicon import decode_cad_control_codes
+from parser.cad.lexicon import decode_cad_control_codes
 
 logger = logging.getLogger(__name__)
 
@@ -371,43 +371,3 @@ def render_layout_png(
         out.stat().st_size,
     )
     return out
-
-
-def cad_image_abs_path(image_ref: str, *, settings: Settings | None = None) -> Path | None:
-    """解析 chunk.metadata.image_ref → 绝对路径；本地缺失时尝试 MinIO 回填。"""
-    ref = (image_ref or "").strip()
-    if not ref:
-        return None
-    p = Path(ref)
-    if p.is_file():
-        return p.resolve()
-    settings = settings or get_settings()
-    candidates = [
-        ROOT_DIR / ref,
-        Path(settings.cad_images_dir) / ref,
-        ROOT_DIR / "data" / "cad_images" / ref,
-    ]
-    for c in candidates:
-        if c.is_file():
-            return c.resolve()
-
-    # MinIO：image_ref 形如 data/cad_images/{space}/{file}.png
-    try:
-        from storage.object_store import cad_key, get_object_store
-
-        store = get_object_store()
-        if not store.enabled:
-            return None
-        parts = Path(ref.replace("\\", "/")).parts
-        # .../cad_images/{space_id}/{fname}
-        fname = parts[-1] if parts else ""
-        space_id = parts[-2] if len(parts) >= 2 else "_default"
-        if not fname:
-            return None
-        key = cad_key(space_id, fname)
-        dest = Path(settings.cad_images_dir) / space_id / fname
-        if store.fget_file(key, str(dest)) and dest.is_file():
-            return dest.resolve()
-    except Exception as exc:
-        logger.warning("cad image minio fetch failed ref=%s: %s", ref[:80], exc)
-    return None

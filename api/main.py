@@ -1,17 +1,18 @@
 """doc_parser HTTP：异步解析任务。
 
 支持的输入（``file`` 上传或 ``url`` 拉取，二选一）：
-- 文本：``.txt`` / ``.md`` / ``.markdown`` / ``.csv`` — 整篇直出可读原文，不做结构拆分
-- 办公：``.pdf`` / ``.docx`` / ``.xlsx`` / ``.xlsm`` /
-  ``.pptx`` / ``.rtf`` / ``.odt`` / ``.ods`` / ``.odp`` / ``.epub``
-- 图片：``.png`` / ``.jpg`` / ``.jpeg`` / ``.webp`` / ``.bmp`` / ``.tif`` / ``.tiff``
+- 免解析：``.txt`` / ``.md`` / ``.markdown`` / ``.csv`` / html — 整篇直出原文
+- 办公：``.pdf`` / ``.doc`` / ``.docx`` / ``.xls`` / ``.xlsx`` / ``.xlsm`` /
+  ``.ppt`` / ``.pptx``
+- 图片：``.png`` / ``.jpg`` / ``.jpeg``
 - URL：网页（``WebLoader``）
-- CAD（``.dxf`` / ``.dwg``）暂未开放，上传会直接拒绝
+- 其余格式（webp/bmp/tif、epub/ODF/rtf/CAD 等）直接拒绝
+- 单文件上限默认 **100MB**（``MAX_UPLOAD_MB``）
 
-类型是否分开处理：是。Worker 按真实字节嗅探（``format_sniffer``）优先，
-嗅探失败再按后缀，经 ``dispatch.resolve_loader`` 路由到独立 Loader：
-文本类只读出内容；PDF / Word / Excel / 图片各走专用解析；
-pptx/epub/ODF/rtf 等走 ``AnyDocLoader``。
+HTTP 不按类型拆接口；Worker 内部分发：嗅探优先，失败再按后缀 →
+``ParseCategory`` → 独立 Loader（见 ``parser.dispatch``）。
+类别：passthrough / pdf / word / excel / ppt / image / web。
+CAD 代码在 ``parser/cad/``，上传仍拒绝。
 
 持久化：MySQL（``model_config`` 模型配置表 + ``upload_record`` 上传记录表）。
 """
@@ -26,12 +27,15 @@ from typing import Any
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from config import runtime_settings
+from config import get_settings, runtime_settings
 from db import dispose_engine, init_db
 from db import model_config as model_cfg
 from db import upload_record as uploads
 from parser import jobs
+from parser.dispatch import SUPPORTED_SUFFIXES
 from parser.ocr import ocr_available
+
+_UPLOAD_CHUNK = 1024 * 1024  # 1MB
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,7 +57,7 @@ app = FastAPI(
     version="0.1",
     description=(
         "异步文档解析：上传文件或 URL → job；"
-        "按格式分派独立 Loader（PDF/Word/Excel/图片/文本等）。CAD 暂未开放。"
+        "内部分类分派（免解析/PDF/Word/Excel/PPT/图片/web）；白名单外格式拒绝。"
     ),
     lifespan=lifespan,
 )
@@ -108,8 +112,32 @@ async def create_parse_job(
         raise HTTPException(status_code=400, detail="需要 file 或 url")
 
     name_hint = filename or (file.filename if file else "") or ""
-    if Path(name_hint).suffix.lower() in {".dxf", ".dwg"}:
+    suf = Path(name_hint).suffix.lower()
+    if suf in {".dxf", ".dwg"}:
         raise HTTPException(status_code=400, detail="CAD（.dxf / .dwg）暂未开放")
+    if has_file and suf and suf not in SUPPORTED_SUFFIXES:
+        raise HTTPException(status_code=400, detail=f"不支持的文件类型: {suf}")
+
+    max_mb = int(get_settings().max_upload_mb or 100)
+    max_bytes = max_mb * 1024 * 1024
+    data = b""
+    if has_file and file is not None:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(_UPLOAD_CHUNK)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"文件超过上限 {max_mb}MB",
+                )
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            raise HTTPException(status_code=400, detail="空文件")
 
     job_id = jobs.create_job(
         filename=name_hint,
@@ -119,11 +147,7 @@ async def create_parse_job(
         ocr_model_name=ocr_model_name,
         vlm_model_name=vlm_model_name,
     )
-    if has_file and file is not None:
-        data = await file.read()
-        if not data:
-            jobs.delete_job(job_id)
-            raise HTTPException(status_code=400, detail="空文件")
+    if has_file and data:
         name = name_hint or "upload.bin"
         jobs.save_input_file(job_id, name, data)
 

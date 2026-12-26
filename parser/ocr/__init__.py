@@ -169,7 +169,7 @@ def ocr_image_bytes(image_data: bytes) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# §23.13.9 阿里云专用 OCR（OpenAI 兼容 / dashscope compatible-mode）
+# 阿里云专用 OCR（OpenAI 兼容 / dashscope compatible-mode）
 # --------------------------------------------------------------------------- #
 def _parse_openai_chat(data: object) -> list[str]:
     """解析 OpenAI 兼容 chat.completions 返回，提取 message.content 文本行。

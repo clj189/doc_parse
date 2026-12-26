@@ -1,7 +1,7 @@
 ﻿"""各格式 Loader：读入源文件 / URL → Document 列表。
 
-使用 ``__getattr__`` 懒加载，避免 ``import parser.loaders`` 时一并拉起
-pymupdf / openpyxl / pandas / trafilatura。
+使用 ``__getattr__`` 懒加载，避免 ``import parser.loaders`` 时一并拉起重型依赖。
+CAD 在 ``parser.cad``，不经本包分发（暂未开放）。
 """
 
 from __future__ import annotations
@@ -9,29 +9,23 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
-    "AnyDocLoader",
-    "CSVLoader",
-    "CadLoader",
     "ExcelLoader",
     "ImageLoader",
-    "MarkdownLoader",
     "PDFLoader",
-    "TextLoader",
+    "PlainTextLoader",
+    "PptLoader",
     "WebLoader",
     "WordLoader",
 ]
 
 _LAZY: dict[str, tuple[str, str]] = {
-    "TextLoader": ("parser.loaders.txt", "TextLoader"),
-    "MarkdownLoader": ("parser.loaders.md", "MarkdownLoader"),
+    "PlainTextLoader": ("parser.loaders.plain", "PlainTextLoader"),
     "WebLoader": ("parser.loaders.web", "WebLoader"),
     "PDFLoader": ("parser.loaders.pdf", "PDFLoader"),
     "WordLoader": ("parser.loaders.word", "WordLoader"),
     "ExcelLoader": ("parser.loaders.excel", "ExcelLoader"),
+    "PptLoader": ("parser.loaders.ppt", "PptLoader"),
     "ImageLoader": ("parser.loaders.image", "ImageLoader"),
-    "CadLoader": ("parser.loaders.cad", "CadLoader"),
-    "CSVLoader": ("parser.loaders.csv_loader", "CSVLoader"),
-    "AnyDocLoader": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
 }
 
 

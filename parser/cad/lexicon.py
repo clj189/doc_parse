@@ -1,12 +1,4 @@
-﻿"""CAD 建筑/施工领域行业词库（黑话/术语）加载与消费。
-
-目标：缩小「用户自然语言问法 ↔ 图纸抽取内容 / 检索索引」之间的词汇鸿沟。
-- **抽取侧**：``classify_block_name`` 把图块名（中文名 / M-C 编号）归类为人类可读的
-  门/窗，并解码 ``M0921`` → 宽 900×高 2100，写入构件文本与元数据，让向量/BM25 能命中
-  “门 900×2100”这类表达。
-- **检索侧**：``ENTITY_HINTS`` 给结构化检索更全的实体同义词（防火门/飘窗/承重墙…）；
-  ``expand_cad_query`` 在 BM25 query 上做同义词双向扩展。
-- **生成侧**：``format_cad_glossary_for_prompt`` 把行业黑话注入 system，让 LLM 理解术语。
+﻿"""CAD 建筑/施工领域行业词库：图块归类、编号解码、文本清洗。
 
 词库本体在 ``data/cad_terms.json``，可随时补充而无需改代码。
 """
@@ -17,7 +9,9 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-DEFAULT_CAD_TERMS_PATH = Path(__file__).resolve().parent.parent / "data" / "cad_terms.json"
+DEFAULT_CAD_TERMS_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "cad_terms.json"
+)
 
 # 图块前缀 → 人类可读类型（用于 M/C 编号解码）。长前缀优先匹配。
 _DOOR_PREFIX: dict[str, str] = {
@@ -53,44 +47,11 @@ def _terms(key: str) -> tuple[str, ...]:
     return tuple(vals) if isinstance(vals, list) else ()
 
 
-# ---- 导出词表（供抽取/检索/生成侧直接使用）----
+# ---- 抽取侧词表 ----
 ROOM_TERMS: frozenset[str] = frozenset(_terms("room_keywords"))
 DOOR_TERMS: frozenset[str] = frozenset(_terms("door_terms"))
 WINDOW_TERMS: frozenset[str] = frozenset(_terms("window_terms"))
 WALL_TERMS: frozenset[str] = frozenset(_terms("wall_terms"))
-# 工程多专业构件/系统术语（结构/给排水/电气/暖通），用于 BM25 扩展与生成侧黑话注入
-STRUCTURAL_TERMS: frozenset[str] = frozenset(_terms("structural_terms"))
-PLUMBING_TERMS: frozenset[str] = frozenset(_terms("plumbing_terms"))
-ELECTRICAL_TERMS: frozenset[str] = frozenset(_terms("electrical_terms"))
-HVAC_TERMS: frozenset[str] = frozenset(_terms("hvac_terms"))
-MEP_TERMS: frozenset[str] = STRUCTURAL_TERMS | PLUMBING_TERMS | ELECTRICAL_TERMS | HVAC_TERMS
-
-# 结构化检索实体意图词（仅含真实抽取出的实体类型：door/window/dimension/room）
-_SYN = load_cad_terms().get("entity_synonyms", {})
-ENTITY_HINTS: dict[str, tuple[str, ...]] = {
-    "dimension": _terms("dimension_terms") or ("开间", "进深", "宽度", "尺寸", "层高"),
-    "room": tuple(_SYN.get("room", ())),
-    "door": tuple(_SYN.get("door", ())),
-    "window": tuple(_SYN.get("window", ())),
-}
-
-
-def _build_syn_groups() -> list[list[str]]:
-    """query_synonym_groups：每个 {key:[syns]} 展开为 [key, *syns] 的等价组。"""
-    data = load_cad_terms()
-    groups: list[list[str]] = []
-    for entry in data.get("query_synonym_groups", []):
-        if not isinstance(entry, dict):
-            continue
-        for k, v in entry.items():
-            grp = [k]
-            if isinstance(v, list):
-                grp.extend(str(x) for x in v)
-            groups.append(grp)
-    return groups
-
-
-_SYN_GROUPS: list[list[str]] = _build_syn_groups()
 
 
 # =========================================================================== #
@@ -191,79 +152,7 @@ def classify_block_name(name: str) -> tuple[str, str, dict]:
 
 
 # =========================================================================== #
-# 检索侧：query 同义词扩展 / 具体图纸目标判定
-# =========================================================================== #
-def expand_cad_query(query: str) -> str:
-    """BM25 query 同义词双向扩展：问句含组内任一词，则追加其余同义词。
-
-    与 ``lang_utils.expand_query_with_glossary`` 一致——只增强关键词召回，
-    向量检索仍用原 query（BGE-M3 已跨语）。无命中原样返回。
-    """
-    if not query or not query.strip():
-        return query
-    q = query
-    extra: list[str] = []
-    for grp in _SYN_GROUPS:
-        if not grp:
-            continue
-        if any(t and t in q for t in grp):
-            for t in grp:
-                if t and t not in q and t not in extra:
-                    extra.append(t)
-    if not extra:
-        return query
-    return q + " " + " ".join(extra)
-
-
-def query_has_specific_cad_target(query: str) -> bool:
-    """问句是否点名了具体房间/实体（用于放行被 _NON_CAD_DOC_HINTS 误伤的图纸查询）。
-
-    如「三年级(2)班教室建筑面积」含「教室」（具体房间词）→ 视为具体图纸目标，
-    不应被「建筑面积」等公文词屏蔽；而「项目总建筑面积」无具体房间名 → 仍应被屏蔽。
-    注意：仅以「具体房间名 / 门·窗·墙·尺寸 实体词」判定，不含泛化的「面积/户型」同义词，
-    避免「项目总建筑面积」这类纯公文指标绕过屏蔽。
-    """
-    q = query or ""
-    if any(r in q for r in ROOM_TERMS):
-        return True
-    concrete = (
-        set(DOOR_TERMS) | set(WINDOW_TERMS) | set(WALL_TERMS)
-        | set(_terms("dimension_terms")) | MEP_TERMS
-    )
-    return any(t and t in q for t in concrete)
-
-
-# =========================================================================== #
-# 生成侧：行业黑话注入 system
-# =========================================================================== #
-def format_cad_glossary_for_prompt(max_terms: int = 80) -> str:
-    """把行业黑话与多专业术语格式化为注入 system 的规则文本（生成侧术语对齐）。空表返回 ``""``。"""
-    data = load_cad_terms()
-    jargon = data.get("jargon", {})
-    if not jargon:
-        return ""
-    items = list(jargon.items())[:max_terms]
-    pairs = "；".join(f"{k}={v}" for k, v in items)
-    # 附带多专业构件/系统术语清单，让 LLM 知道这些词属于可识别的图纸领域
-    domains = []
-    for label, key in (
-        ("结构", "structural_terms"), ("给排水", "plumbing_terms"),
-        ("电气", "electrical_terms"), ("暖通", "hvac_terms"),
-    ):
-        vals = data.get(key, [])
-        if vals:
-            domains.append(f"{label}（如：{', '.join(vals[:12])}）")
-    dom_line = "；".join(domains) if domains else ""
-    head = (
-        "建筑/施工/机电领域术语（回答涉及以下黑话或多专业构件时，按释义准确理解，"
-        "必要时用通俗语言向用户解释）："
-    )
-    body = pairs + ("。" if not dom_line else f"；\n【多专业构件/系统术语】{dom_line}。")
-    return head + body
-
-
-# =========================================================================== #
-# 图纸文本清洗 / 房间去污染（真实天正炸开图抽取质量治理）
+# 图纸文本清洗 / 房间去污染
 # =========================================================================== #
 
 # ---- AutoCAD 控制码解码 ----------------------------------------------------

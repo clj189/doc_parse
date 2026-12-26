@@ -1,6 +1,5 @@
-﻿"""PDF Loader：逐页产出 Document，并用廉价探针标记 content_class（§23.9.2）。
+﻿"""PDF Loader：逐页产出 Document，并用廉价探针标记 content_class。
 
-content_class 路由见 DEVELOPMENT_PLAN.md §23：
 - 有文本层 → TEXT（原生文本，通用语义切分）
 - 文本极薄/无 → SCANNED（扫描件，由注册表路由到 OCR/VLM indexer）
 """
@@ -34,16 +33,16 @@ logger = logging.getLogger(__name__)
 
 
 class PDFLoader(BaseLoader):
-    """PDF → 块级 Document（§23.11 论文切分）。
+    """PDF → 块级 Document。
 
-    - TEXT 页：逐文本块产出 Document，块按**阅读顺序（双栏重排）**排列
-      （§23.11.1），并跨页维护 **section stack** 给每块打章节标签
+    - TEXT 页：逐文本块产出 Document，块按**阅读顺序（双栏重排）**排列，
+      并跨页维护 section stack 给每块打章节标签
       （``section_path`` / ``section`` / ``subsection`` / ``is_heading`` /
-      ``heading_level``，§23.11.2）。
+      ``heading_level``）。
     - SCANNED 页（文本层极薄）：整页 OCR 为单一 Document，content_class=scanned，
       不做块级/表格提取（无文本层）。
-    - 每页另抽取表格为 TABLE_HEAVY 结构化块（§23.9.3，仅 TEXT 页）。
-    - §25.20：TEXT 页数学密集块可渲图走 VLM 重建 LaTeX（``has_latex``）。
+    - 每页另抽取表格为 TABLE_HEAVY 结构化块。
+    - TEXT 页数学密集块可渲图走 VLM 重建 LaTeX（``has_latex``）。
 
     块级粒度使 pipeline 的「短文透传 / 长块继承 metadata」天然保留章节结构，
     检索时可按 ``section`` 过滤、避免跨章节混切（对照 RAGFlow Paper / MinerU）。
@@ -66,14 +65,14 @@ class PDFLoader(BaseLoader):
         formula_cap = int(getattr(settings, "pdf_formula_max_blocks_per_page", 8) or 0)
 
         docs: list[Document] = []
-        # §23.11.2 跨页章节栈：heading_level -> 标题文本（维护当前章节路径）
+        # 跨页章节栈：heading_level -> 标题文本（维护当前章节路径）
         section_stack: dict[int, str] = {}
         with fitz.open(path) as pdf:
             page_count = pdf.page_count
             for i, page in enumerate(pdf):
                 cc = probe_pdf_page(page, min_text_chars=min_chars)
 
-                # ---- SCANNED 页：整页 OCR 为单一 Document（§23.13.9 cheap-first）----
+                # ---- SCANNED 页：整页 OCR 为单一 Document----
                 if ocr_on and cc == ContentClass.SCANNED:
                     # 一次渲图，OCR 与 VLM 升级链路复用，避免重复 rasterize
                     mat = fitz.Matrix(scale, scale)
@@ -119,11 +118,11 @@ class PDFLoader(BaseLoader):
                         docs.append(Document(content=text, metadata=meta))
                     continue  # 扫描页无文本层，跳过块级 / 表格提取
 
-                # ---- TEXT 页：块级提取 + 双栏重排（§23.11.1）----
+                # ---- TEXT 页：块级提取 + 双栏重排----
                 blocks = extract_page_blocks(page)
                 # 跳过落在表格区域（已由下方 table_heavy 块结构化覆盖）的文本块：
                 # 避免与表格块重复，并消除「18-layer」类表格短标签被误判为标题
-                # （真实论文端到端验证暴露的边界，§23.11 收尾修复）。
+                # （真实论文端到端验证暴露的边界，收尾修复）。
                 if table_on:
                     try:
                         _finder = page.find_tables()
@@ -171,7 +170,7 @@ class PDFLoader(BaseLoader):
                         meta["section_path"] = " > ".join(ordered)
                         # section / subsection 取栈内最小两层（而非硬编码
                         # level 1/2），使「只有 level-2/3 标题」的页面也能
-                        # 正确填充章节字段（鲁棒性增强，§23.11.2）。
+                        # 正确填充章节字段。
                         meta["section"] = section_stack[ordered_levels[0]]
                         meta["subsection"] = (
                             section_stack[ordered_levels[1]]
@@ -179,7 +178,7 @@ class PDFLoader(BaseLoader):
                             else ""
                         )
 
-                    # §25.20：数学密集块 → 裁块渲图 → VLM LaTeX（标题块跳过）
+                    # 数学密集块 → 裁块渲图 → VLM LaTeX（标题块跳过）
                     if (
                         formula_on
                         and formula_cap > 0
@@ -201,7 +200,7 @@ class PDFLoader(BaseLoader):
                     if text:
                         docs.append(Document(content=text, metadata=meta))
 
-                # §23.9.3 表格块（仅 TEXT 页抽取，扫描页跳过）
+                # 表格块（仅 TEXT 页抽取，扫描页跳过）
                 if table_on:
                     for ti, md in enumerate(extract_page_tables_markdown(page)):
                         if not md:

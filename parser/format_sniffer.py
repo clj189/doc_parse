@@ -1,15 +1,7 @@
 ﻿"""字节级格式嗅探：按文件真实字节（而非后缀名）判定文档格式。
 
-为什么需要它（借鉴 Firecrawl/anydoc 的 ``to_markdown`` 哲学）：
-- 用户常把文件改名（如把 ``real.pptx`` 存成 ``资料.pdf``），按后缀分派会误路由或拒收；
-- 按字节头嗅探能还原真实格式，避免「后缀错乱 → 解析失败 / 拒收」。
-
-设计原则（零新依赖、纯标准库）：
-- 先看前导魔数（PDF / ZIP / OLE-CFB / RTF / XML / HTML）；
-- ZIP 家族再读内部 ``namelist()`` 细分 OOXML(docx/xlsx/pptx) 与 ODF(odt/ods/odp) 与 EPUB；
-- ODF/EPUB 的 ``mimetype`` 入口是其权威标识（与 anydoc 同样做法）；
-- 输出**规范化格式 key**（pdf/docx/xlsx/pptx/epub/odt/ods/odp/rtf/...），
-  再由 ``FORMAT_TO_LOADER`` 映射到具体 Loader，分派逻辑与嗅探解耦。
+用户常改后缀；嗅探还原真实格式后再映射到 ``ParseCategory``，避免误路由。
+纯标准库：魔数（PDF / ZIP / OLE / RTF / XML / HTML）→ ZIP 再按内部结构细分。
 """
 
 from __future__ import annotations
@@ -35,7 +27,7 @@ def _looks_like_zip(data: bytes) -> bool:
 def _sniff_zip_subtype(data: bytes) -> str:
     """ZIP 家族细分：EPUB / ODF(odt/ods/odp) / OOXML(docx/xlsx/pptx) / 通用 zip。
 
-    与 anydoc 一致：优先用 ``mimetype`` 入口判定 ODF/EPUB，再按目录结构判定 OOXML。
+    优先用 ``mimetype`` 判定 ODF/EPUB，再按目录结构判定 OOXML。
     """
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
@@ -61,7 +53,7 @@ def _sniff_zip_subtype(data: bytes) -> str:
         if mt.startswith("application/vnd.oasis.opendocument.presentation"):
             return "odp"
 
-    # 2) OOXML 按目录结构判定（docx/xlsx/pptx 均可能含 xlsx 的 xl/，故顺序很关键）
+    # 2) OOXML 按目录结构判定（docx/xlsx/pptx 均可能含 xlsx 的 xl/，故顺序很重要）
     has_ppt = any(n.startswith("ppt/") for n in names)
     has_xl = any(n.startswith("xl/") for n in names)
     has_word = any(n.startswith("word/") for n in names)
@@ -102,48 +94,22 @@ def sniff_format(data: bytes) -> str | None:
 
 
 # --------------------------------------------------------------------------- #
-# 嗅探格式 → Loader 映射
+# 嗅探格式 → ParseCategory（字符串 key，与 parser.dispatch.ParseCategory 对齐）
 # --------------------------------------------------------------------------- #
-# 关键约束：pdf/docx/xlsx 走现有**强** Loader（PDF 双栏重排/章节/OCR、Word/Excel
-# 已优化），**绝不**路由到 AnyDocLoader（避免 anydoc 那种「丢失版面/章节」退化）。
-# 只有「现有摄入层完全不支持」的格式（pptx/epub/odt/ods/odp/rtf）才交给 AnyDocLoader。
-FORMAT_TO_LOADER: dict[str, tuple[str, str] | None] = {
-    # 现有强 Loader
-    "pdf": ("parser.loaders.pdf", "PDFLoader"),
-    "docx": ("parser.loaders.word", "WordLoader"),
-    "xlsx": ("parser.loaders.excel", "ExcelLoader"),
-    "xlsm": ("parser.loaders.excel", "ExcelLoader"),
-    # 缺失格式 → 原生 AnyDocLoader 补齐
-    "pptx": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    "epub": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    "odt": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    "ods": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    "odp": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    "rtf": ("parser.loaders.anydoc_loader", "AnyDocLoader"),
-    # 文本类（误命名兜底）
-    "csv": ("parser.loaders.csv_loader", "CSVLoader"),
-    "txt": ("parser.loaders.txt", "TextLoader"),
-    "md": ("parser.loaders.md", "MarkdownLoader"),
-    "markdown": ("parser.loaders.md", "MarkdownLoader"),
-    "html": ("parser.loaders.md", "MarkdownLoader"),
-    # 图片类（误命名兜底）
-    "png": ("parser.loaders.image", "ImageLoader"),
-    "jpg": ("parser.loaders.image", "ImageLoader"),
-    "jpeg": ("parser.loaders.image", "ImageLoader"),
-    "webp": ("parser.loaders.image", "ImageLoader"),
-    "bmp": ("parser.loaders.image", "ImageLoader"),
-    "tif": ("parser.loaders.image", "ImageLoader"),
-    "tiff": ("parser.loaders.image", "ImageLoader"),
-    # 无法作为文档解析的
-    "zip": None,  # 通用压缩包
-    "ole": ("parser.loaders.anydoc_loader", "AnyDocLoader"),  # 旧版 Office → 清晰报错
+# 白名单内才有类别；None = 已识别但不支持，分发层直接拒绝。
+# 仅含 sniff_format 可能返回的 key；后缀白名单见 dispatch._SUFFIX_CATEGORY。
+# None = 已识别但不支持。ole 在 dispatch 里按后缀放行 .doc/.xls/.ppt。
+FORMAT_TO_CATEGORY: dict[str, str | None] = {
+    "pdf": "pdf",
+    "docx": "word",
+    "xlsx": "excel",
+    "pptx": "ppt",
+    "html": "passthrough",
+    "epub": None,
+    "odt": None,
+    "ods": None,
+    "odp": None,
+    "rtf": None,
+    "zip": None,
     "xml": None,
 }
-
-
-def is_supported_format(fmt: str | None) -> bool:
-    """该嗅探格式是否有可路由的 Loader（None 表示不支持）。"""
-    if not fmt:
-        return False
-    target = FORMAT_TO_LOADER.get(fmt)
-    return target is not None

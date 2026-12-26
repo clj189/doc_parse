@@ -1,4 +1,4 @@
-﻿"""§23.13.9 VLM 升级链路：复杂扫描页的结构化转写。
+﻿"""VLM 升级链路：复杂扫描页的结构化转写。
 
 仅在 ``vlm_for_scanned=True`` 且页面被判定为「复杂页」时启用（cheap-first：
 绝大多数扫描页走便宜的 qwen_ocr 主链路，只有公式密集/表格崩坏/手写潦草/
@@ -6,7 +6,7 @@
 不新增模型配置。
 
 边界：本文件只负责「图片 → 结构化文本」的 VLM 调用与复杂度启发式，
-不关心 chunk 切分（交由上层 loader / strategy_registry）。
+不关心 chunk 切分（交由上层 loader 处理）。
 """
 
 from __future__ import annotations

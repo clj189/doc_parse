@@ -2,6 +2,8 @@
 
 独立文档解析服务。输入文件或 URL，异步返回 `Document` JSON 与解析生成的图片。
 
+**接口文档：** [docs/api.md](docs/api.md)（在线 Swagger：`/docs`）
+
 ```
 POST /v1/parse/jobs     # multipart: file 或 url 二选一
 GET  /v1/parse/jobs/{id}

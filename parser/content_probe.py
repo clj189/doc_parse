@@ -1,13 +1,12 @@
-﻿"""内容探针：在版面分析阶段逐页/逐元素判定 content_class（DEVELOPMENT_PLAN §23）。
+﻿"""内容探针：在版面分析阶段逐页/逐元素判定 content_class。
 
 设计原则（cheap-first，成本降级）：
 - 先跑**零成本信号**（文本层字符数、矢量图/图片计数），仅在必要时再升级
   OCR / VLM 等高成本模型。这与 Unstructured ``strategy="auto"`` 的决策树同构。
-- 探针只负责**判定内容类型**，不做切分/索引；判定结果（content_class）由
-  STRATEGY_REGISTRY 路由到对应 chunker/indexer。
+- 探针只负责**判定内容类型**，不做切分/索引；结果写入 ``content_class``。
 
-§23.9.2 落地范围：PDF 的 **TEXT vs SCANNED** 廉价探针（PyMuPDF 已具备，零新依赖）。
-表格（TABLE_HEAVY）/ 图纸（DRAWING）探针在 §23.9.3 / §23.9.5 接入，调用方签名不变。
+落地范围：PDF 的 **TEXT vs SCANNED** 廉价探针（PyMuPDF，零新依赖）。
+表格 / 图纸探针可在本模块后续扩展，调用方签名不变。
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ def probe_pdf_page(
     *,
     min_text_chars: int = 30,
 ) -> ContentClass:
-    """判定单页 PDF 的 content_class（§23.9.2：TEXT vs SCANNED）。
+    """判定单页 PDF 的 content_class。
 
     廉价信号：
     - 提取文本字符数 >= ``min_text_chars`` 且文本层质量可用 → TEXT
@@ -56,26 +55,8 @@ def probe_pdf_page(
     return ContentClass.SCANNED
 
 
-def probe_pdf(
-    path: str,
-    *,
-    min_text_chars: int = 30,
-) -> list[tuple[int, ContentClass]]:
-    """整份 PDF：逐页探针，返回 ``[(page_no(1起), content_class), ...]``。
-
-    用于调试 / 混合文档预览，不与具体 loader 绑定。
-    """
-    result: list[tuple[int, ContentClass]] = []
-    with fitz.open(path) as pdf:
-        for i, page in enumerate(pdf):
-            result.append(
-                (i + 1, probe_pdf_page(page, min_text_chars=min_text_chars))
-            )
-    return result
-
-
 # --------------------------------------------------------------------------- #
-# 表格探针 / 抽取（§23.9.3，cheap-first：PyMuPDF find_tables，零新依赖）
+# 表格探针 / 抽取（cheap-first：PyMuPDF find_tables）
 # --------------------------------------------------------------------------- #
 def extract_page_tables_markdown(
     page: fitz.Page,
@@ -129,13 +110,8 @@ def _cells_to_markdown(cells: object) -> str:
     return "\n".join([rows[0], sep] + rows[1:])
 
 
-def page_has_tables(page: fitz.Page, *, max_tables: int = 1) -> bool:
-    """廉价判断：该页是否含至少一个表格（供探针/调试）。"""
-    return bool(extract_page_tables_markdown(page, max_tables=max_tables))
-
-
 # --------------------------------------------------------------------------- #
-# 论文切分版面提取（§23.11.1 双栏重排 + §23.11.2 章节切分）
+# 论文切分版面提取（双栏重排 + 章节切分）
 # 纯 PyMuPDF 启发式，零新依赖、CPU 可跑（对照 MinerU 两阶段 / RAGFlow Paper 模板
 # 的廉价替代；重型视觉模型作为未来可选升级）。
 # --------------------------------------------------------------------------- #
@@ -154,7 +130,7 @@ SECTION_KEYWORDS = {
 
 
 def extract_page_blocks(page: fitz.Page) -> list[dict]:
-    """单页 → 按阅读顺序（双栏重排）的文本块列表（§23.11.1）。
+    """单页 → 按阅读顺序（双栏重排）的文本块列表。
 
     每块：``{"text", "bbox": (x0,y0,x1,y1), "font_size": float, "page": int}``。
 
@@ -234,7 +210,7 @@ def estimate_body_font_size(blocks: list[dict]) -> float:
 
 
 def classify_heading(block: dict, body_size: float) -> int:
-    """块是否为标题；返回层级（1/2/3），非标题返回 0（§23.11.2）。
+    """块是否为标题；返回层级（1/2/3），非标题返回 0。
 
     多信号融合（对照 MinerU / RAGFlow「版面 + 文本结构」结合）：
     1. **长度下限**：纯数字 / 超短（页码、公式碎片 ``x``）→ 非标题；

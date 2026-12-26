@@ -1,7 +1,7 @@
 ﻿"""CAD Loader：DXF/DWG → 构件/房间级结构化 Document（P-CAD-1 重构）。
 
-设计目标（见 DEVELOPMENT_PLAN.md §21）：把"结构化图纸拍扁成纯文本"的错误路线，
-改为按构件/房间聚合抽取，尺寸关联到它所指实体，并产出可过滤的结构化元数据。
+设计目标：把「结构化图纸拍扁成纯文本」改为按构件/房间聚合抽取，
+尺寸关联到所指实体，并产出可过滤的结构化元数据。
 每个构件/房间 → 一个短 Document（<512 字符，天然不被通用切分器切碎），
 chunk 元数据下沉 entity_type / room_name / layer / measurement_mm / belongs_to / bbox。
 """
@@ -20,10 +20,8 @@ from typing import Any
 from config import ROOT_DIR, Settings, get_settings
 
 from parser.base import BaseLoader, Document
-from parser.cad_lexicon import (
+from parser.cad.lexicon import (
     ROOM_TERMS as _ROOM_KEYWORDS,
-)
-from parser.cad_lexicon import (
     _layer_signal,
     classify_block_name,
     decode_cad_control_codes,
@@ -36,8 +34,7 @@ logger = logging.getLogger(__name__)
 
 _SAFE_SHEET = re.compile(r"[^\w\-]+", re.UNICODE)
 
-# 房间/区域命名关键词（从领域词库加载，见 ingestion/cad_lexicon.ROOM_TERMS）
-# 用于从图面文字中识别房间标签；词库可在 data/cad_terms.json 持续补充。
+# 房间/区域命名关键词（见 parser.cad.lexicon.ROOM_TERMS / data/cad_terms.json）
 
 
 @dataclass
@@ -97,7 +94,7 @@ class CadLoader(BaseLoader):
         tmp_dir: tempfile.TemporaryDirectory[str] | None = None
         try:
             if suffix == ".dwg":
-                from parser.cad_render import convert_dwg_to_dxf
+                from parser.cad.render import convert_dwg_to_dxf
 
                 tmp_dir = tempfile.TemporaryDirectory(prefix="cad_dwg_")
                 dxf_path = convert_dwg_to_dxf(
@@ -112,7 +109,7 @@ class CadLoader(BaseLoader):
     def _load_dxf(self, dxf_path: Path, *, source_path: Path) -> list[Document]:
         import ezdxf
 
-        from parser.cad_render import detect_drawing_frames
+        from parser.cad.render import detect_drawing_frames
 
         doc = ezdxf.readfile(str(dxf_path))
         layouts = list(doc.layouts)
@@ -246,7 +243,7 @@ class CadLoader(BaseLoader):
         meta: dict[str, Any] = {
             "source": str(source_path),
             "doc_type": "cad",
-            "content_class": "drawing",  # §23.9.5：显式收敛到 DRAWING 策略（不再仅依赖 doc_type 推断）
+            "content_class": "drawing",  # 显式收敛到 DRAWING 策略（不再仅依赖 doc_type 推断）
             "pre_chunked": True,
             "sheet": sheet,
             "layers": layers[:80],
@@ -293,7 +290,7 @@ class CadLoader(BaseLoader):
             metadata={
                 "source": str(source_path),
                 "doc_type": "cad",
-                "content_class": "drawing",  # §23.9.5：显式收敛到 DRAWING 策略
+                "content_class": "drawing",  # 显式收敛到 DRAWING 策略
                 "pre_chunked": True,
                 "sheet": sheet,
                 "layers": layers[:80],
@@ -316,7 +313,7 @@ class CadLoader(BaseLoader):
         frame=None,
     ) -> str:
         try:
-            from parser.cad_render import render_layout_png
+            from parser.cad.render import render_layout_png
 
             out_dir = Path(self.settings.cad_images_dir) / self.space_id
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -330,19 +327,6 @@ class CadLoader(BaseLoader):
                 settings=self.settings,
                 frame=frame,
             )
-            # 生产：同步上传 MinIO（本地仍保留作 VLM 缓存）
-            try:
-                from storage.object_store import cad_key, get_object_store
-
-                store = get_object_store()
-                if store.enabled and out_png.is_file():
-                    store.put_file(
-                        cad_key(self.space_id, fname),
-                        str(out_png),
-                        content_type="image/png",
-                    )
-            except Exception as exc:
-                logger.warning("cad minio upload skipped: %s", exc)
             try:
                 rel = out_png.resolve().relative_to(ROOT_DIR.resolve())
                 return rel.as_posix()
@@ -353,29 +337,9 @@ class CadLoader(BaseLoader):
             return ""
 
     def _try_caption(self, image_ref: str) -> str:
-        """VLM 摘要；超时/失败不阻断索引。"""
-        timeout_s = float(getattr(self.settings, "cad_caption_timeout_s", 60) or 60)
-        try:
-            from concurrent.futures import ThreadPoolExecutor
-            from concurrent.futures import TimeoutError as FuturesTimeout
-
-            from generation.vlm import caption_cad_image
-
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(
-                    caption_cad_image, image_ref, settings=self.settings
-                )
-                try:
-                    return fut.result(timeout=timeout_s) or ""
-                except FuturesTimeout:
-                    logger.warning(
-                        "cad caption timeout %.0fs ref=%s", timeout_s, image_ref[:80]
-                    )
-                    fut.cancel()
-                    return ""
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("cad caption skipped: %s", exc)
-            return ""
+        """CAD 图 VLM 摘要：本服务暂无独立 caption 实现，占位返回空。"""
+        _ = image_ref
+        return ""
 
 
 # --------------------------------------------------------------------------- #

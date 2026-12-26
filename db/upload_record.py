@@ -188,15 +188,6 @@ def mark_status(
         )
 
 
-def get_record(job_id: str) -> dict[str, Any] | None:
-    with connect() as conn:
-        row = conn.execute(
-            text("SELECT * FROM upload_record WHERE job_id = :job_id"),
-            {"job_id": job_id},
-        ).mappings().first()
-    return _normalize(dict(row)) if row else None
-
-
 def list_records(
     *,
     status: str = "",

@@ -41,6 +41,12 @@ class Settings(BaseSettings):
         le=32,
         description="单个 worker 同时解析的任务数",
     )
+    max_upload_mb: int = Field(
+        default=100,
+        ge=1,
+        le=2048,
+        description="单文件上传大小上限（MB）",
+    )
 
     ocr_enabled: bool = Field(default=True)
     ocr_backend: str = Field(default="rapid")
@@ -57,7 +63,6 @@ class Settings(BaseSettings):
     )
     ocr_api_key: str = Field(default="")
 
-    chunk_size: int = Field(default=768, ge=128, le=4096)
     pptx_image_caption: bool = Field(default=True)
     pdf_formula_vlm: bool = Field(default=True)
     pdf_formula_max_blocks_per_page: int = Field(default=8, ge=0, le=64)
