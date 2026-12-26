@@ -7,6 +7,7 @@ from pathlib import Path
 
 from config import get_settings
 from parser.base import Document
+from parser.cleaners import clean_documents
 from parser.dispatch import ParseCategory, loader_for, resolve_category
 from parser import jobs
 
@@ -98,6 +99,9 @@ def execute_job(job_id: str) -> None:
         suffix = Path(filename or path.name).suffix.lower()
         category = resolve_category(path, suffix)
         docs = loader_for(category)().load(str(path))
+
+    # 按类型清洗（通用收尾 + 各类专项逻辑）
+    docs = clean_documents(category, docs)
 
     if not docs:
         raise ValueError("解析结果为空")
