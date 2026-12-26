@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +16,7 @@ from config import get_settings
 logger = logging.getLogger(__name__)
 
 STATUSES = ("pending", "running", "succeeded", "failed")
+_claim_lock = threading.Lock()
 
 
 def jobs_root() -> Path:
@@ -152,10 +154,24 @@ def save_input_file(job_id: str, filename: str, data: bytes) -> Path:
     return dest
 
 
-def claim_pending() -> str | None:
-    """取一个 pending 任务并标 running；无任务返回 None。"""
+def _fail_stale_jobs() -> None:
+    """超时 running → failed（MySQL + 本地 meta）。"""
     stale = float(get_settings().job_stale_seconds)
     now = time.time()
+    try:
+        from db.upload_record import fail_stale_running
+
+        for job_id in fail_stale_running(stale_seconds=stale):
+            meta = read_meta(job_id)
+            if not meta:
+                continue
+            if str(meta.get("status") or "") == "running":
+                meta["status"] = "failed"
+                meta["error_message"] = "解析超时"
+                write_meta(job_id, meta)
+    except Exception:  # noqa: BLE001
+        logger.exception("mysql fail_stale_running failed")
+
     for meta_file in jobs_root().glob("*/meta.json"):
         job_id = meta_file.parent.name
         try:
@@ -166,19 +182,58 @@ def claim_pending() -> str | None:
         started = float(meta.get("started_at") or 0)
         if status == "running" and started and now - started > stale:
             mark_failed(job_id, "解析超时")
-            continue
-        if status != "pending":
-            continue
-        meta["status"] = "running"
-        meta["started_at"] = now
-        write_meta(job_id, meta)
-        try:
-            from db.upload_record import mark_status
 
-            mark_status(job_id, "running")
-        except Exception:  # noqa: BLE001
-            logger.exception("upload_record running failed job=%s", job_id[:12])
-        return job_id
+
+def _mark_meta_running(job_id: str) -> bool:
+    meta = read_meta(job_id)
+    if not meta:
+        return False
+    meta["status"] = "running"
+    meta["started_at"] = time.time()
+    meta["error_message"] = ""
+    write_meta(job_id, meta)
+    return True
+
+
+def claim_pending() -> str | None:
+    """取一个 pending → running；优先 MySQL 原子领取，失败再回退本地。"""
+    _fail_stale_jobs()
+
+    try:
+        from db.upload_record import claim_one_pending, mark_status
+
+        job_id = claim_one_pending()
+        if job_id:
+            if not _mark_meta_running(job_id):
+                mark_status(job_id, "failed", error_message="任务目录缺失")
+                logger.error("claimed job missing on disk job=%s", job_id[:12])
+                return None
+            return job_id
+    except Exception:  # noqa: BLE001
+        logger.exception("mysql claim failed; fallback to disk")
+
+    # 进程内加锁，保证同 worker 多线程不抢同一本地任务
+    with _claim_lock:
+        now = time.time()
+        for meta_file in jobs_root().glob("*/meta.json"):
+            job_id = meta_file.parent.name
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            if str(meta.get("status") or "") != "pending":
+                continue
+            meta["status"] = "running"
+            meta["started_at"] = now
+            meta["error_message"] = ""
+            write_meta(job_id, meta)
+            try:
+                from db.upload_record import mark_status
+
+                mark_status(job_id, "running")
+            except Exception:  # noqa: BLE001
+                logger.exception("upload_record running failed job=%s", job_id[:12])
+            return job_id
     return None
 
 

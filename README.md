@@ -29,4 +29,6 @@ docker compose up -d --build
 .\start-local.ps1
 ```
 
-宿主端口 `8300`。解析逻辑变更后只重建镜像，不必改 compose。`personal-rag\start.ps1` 会先探活 `:8300`，Docker 失败则回退 `start-local.ps1`。
+宿主端口 `8300`。解析异步：上传即入队（`pending`），worker 默认并发 `PARSE_CONCURRENCY=2`；槽位满时继续排队。卡住超过 `JOB_STALE_SECONDS` 会标 `failed`。
+
+解析逻辑变更后只重建镜像，不必改 compose。`personal-rag\start.ps1` 会先探活 `:8300`，Docker 失败则回退 `start-local.ps1`。

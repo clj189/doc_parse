@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     mysql_database: str = Field(default="doc_parser")
     job_ttl_hours: float = Field(default=24.0, gt=0)
     job_stale_seconds: float = Field(default=1800.0, ge=60)
+    parse_concurrency: int = Field(
+        default=2,
+        ge=1,
+        le=32,
+        description="单个 worker 同时解析的任务数",
+    )
 
     ocr_enabled: bool = Field(default=True)
     ocr_backend: str = Field(default="rapid")

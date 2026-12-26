@@ -85,6 +85,78 @@ def update_file_meta(job_id: str, *, filename: str, file_size: int) -> None:
         )
 
 
+def claim_one_pending() -> str | None:
+    """原子领取一条 pending → running（``FOR UPDATE SKIP LOCKED``）。
+
+    多线程 / 多进程下不会抢到同一任务；无 pending 返回 None。
+    """
+    with connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT job_id FROM upload_record
+                WHERE status = 'pending'
+                ORDER BY created_at ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """
+            )
+        ).mappings().first()
+        if not row:
+            return None
+        job_id = str(row["job_id"])
+        result = conn.execute(
+            text(
+                """
+                UPDATE upload_record
+                SET status = 'running',
+                    started_at = CURRENT_TIMESTAMP,
+                    error_message = ''
+                WHERE job_id = :job_id AND status = 'pending'
+                """
+            ),
+            {"job_id": job_id},
+        )
+        if not result.rowcount:
+            return None
+        return job_id
+
+
+def fail_stale_running(*, stale_seconds: float) -> list[str]:
+    """将超时仍 running 的记录标 failed，返回受影响 job_id 列表。"""
+    sec = max(60, int(stale_seconds or 1800))
+    with connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT job_id FROM upload_record
+                WHERE status = 'running'
+                  AND started_at IS NOT NULL
+                  AND started_at < DATE_SUB(NOW(), INTERVAL :sec SECOND)
+                """
+            ),
+            {"sec": sec},
+        ).mappings().all()
+        job_ids = [str(r["job_id"]) for r in rows]
+        if not job_ids:
+            return []
+        conn.execute(
+            text(
+                """
+                UPDATE upload_record
+                SET status = 'failed',
+                    error_message = '解析超时',
+                    finished_at = CURRENT_TIMESTAMP
+                WHERE status = 'running'
+                  AND started_at IS NOT NULL
+                  AND started_at < DATE_SUB(NOW(), INTERVAL :sec SECOND)
+                """
+            ),
+            {"sec": sec},
+        )
+    return job_ids
+
+
 def mark_status(
     job_id: str,
     status: str,
